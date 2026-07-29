@@ -13,6 +13,8 @@ export const serializeUser = (u) => ({
   points: u.points,
   score: u.score,
   verified: u.verified,
+  referralCode: u.referral_code,
+  settings: u.settings,
 });
 
 export const serializeTx = (t) => ({

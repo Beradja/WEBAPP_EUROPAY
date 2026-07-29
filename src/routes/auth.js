@@ -12,6 +12,7 @@ const signupSchema = z.object({
   email: z.string().trim().email('Enter a valid email address'),
   phone: z.string().trim().min(6, 'Enter a valid phone number'),
   password: z.string().min(8, 'Password must be at least 8 characters'),
+  referralCode: z.string().trim().optional(),
 });
 
 router.post('/signup', async (req, res) => {
@@ -19,21 +20,28 @@ router.post('/signup', async (req, res) => {
   if (!parsed.success) {
     return res.status(400).json({ error: parsed.error.issues[0].message });
   }
-  const { name, email, phone, password } = parsed.data;
+  const { name, email, phone, password, referralCode } = parsed.data;
 
   const existing = await query('SELECT id FROM users WHERE email = $1 OR phone = $2', [email, phone]);
   if (existing.rows.length) {
     return res.status(409).json({ error: 'An account with this email or phone already exists' });
   }
 
+  let referrer = null;
+  if (referralCode) {
+    const r = await query('SELECT id FROM users WHERE referral_code = $1', [referralCode.toUpperCase()]);
+    referrer = r.rows[0] || null;
+  }
+
   const passwordHash = await bcrypt.hash(password, 10);
   const initials = name.trim().split(/\s+/).map((p) => p[0]).slice(0, 2).join('').toUpperCase() || 'EP';
+  const myReferralCode = `${initials}${Math.floor(1000 + Math.random() * 9000)}`;
 
   const result = await query(
-    `INSERT INTO users (full_name, email, phone, password_hash, avatar_initials, balance_cents, level, points, score)
-     VALUES ($1,$2,$3,$4,$5, 250000, 'Bronze', 100, 700)
+    `INSERT INTO users (full_name, email, phone, password_hash, avatar_initials, balance_cents, level, points, score, referral_code, referred_by)
+     VALUES ($1,$2,$3,$4,$5, 250000, 'Bronze', 100, 700, $6, $7)
      RETURNING *`,
-    [name, email, phone, passwordHash, initials]
+    [name, email, phone, passwordHash, initials, myReferralCode, referrer ? referralCode.toUpperCase() : null]
   );
   const user = result.rows[0];
 
@@ -42,6 +50,20 @@ router.post('/signup', async (req, res) => {
      VALUES ($1, 'receive', 250000, 'Welcome bonus', '🎉', 'done')`,
     [user.id]
   );
+  if (referrer) {
+    await query('UPDATE users SET balance_cents = balance_cents + 1000, points = points + 200 WHERE id = $1', [referrer.id]);
+    await query(
+      `INSERT INTO transactions (user_id, type, amount_cents, description, icon, status)
+       VALUES ($1, 'receive', 1000, 'Referral bonus', '🎁', 'done')`,
+      [referrer.id]
+    );
+    await query('UPDATE users SET balance_cents = balance_cents + 500 WHERE id = $1', [user.id]);
+    await query(
+      `INSERT INTO transactions (user_id, type, amount_cents, description, icon, status)
+       VALUES ($1, 'receive', 500, 'Welcome referral bonus', '🎁', 'done')`,
+      [user.id]
+    );
+  }
   await query(
     `INSERT INTO cards (user_id, type, color, label, last4) VALUES ($1, 'virtual', 'sunset', 'EuroPay Nature', $2)`,
     [user.id, String(Math.floor(1000 + Math.random() * 9000))]
